@@ -1,6 +1,6 @@
 django-fast-migrate
 
-The dependency graph and registry-copy optimizations adapt ideas and code from
+The dependency graph and selective model reloads adapt ideas and code from
 django-fastmig 0.1.1, Copyright (c) 2026, Viktor Johansson.
 https://github.com/viktor2097/django-fastmig/tree/81b631d380214258523a1db94fa25999be044b02
 
