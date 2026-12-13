@@ -1,0 +1,14 @@
+/.venv/
+/target/
+/dist/
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+.DS_Store
+.pytest_cache/
+.ruff_cache/
+.coverage
+/coverage.xml
+
+.paracord/
