@@ -35,6 +35,9 @@ _ALLOWED = frozenset(
         migrations.AddField,
         migrations.RemoveField,
         migrations.AlterField,
+        migrations.RenameField,
+        migrations.RenameModel,
+        migrations.AlterModelManagers,
         migrations.AlterModelOptions,
         migrations.AlterUniqueTogether,
         migrations.AddIndex,
@@ -49,28 +52,84 @@ _ALLOWED = frozenset(
 )
 
 
+def _model_supported(bases, options):
+    # Method-only mixins don't add parents to the dependency graph. A model
+    # reference (including a string base) needs Django's inheritance handling.
+    return (
+        bool(bases)
+        and bases[-1] is models.Model
+        and not options.get("proxy")
+        and all(
+            type(base) is type
+            and not issubclass(base, models.Model)
+            and not hasattr(base, "_meta")
+            and all("__init_subclass__" not in vars(cls) for cls in base.__mro__[:-1])
+            for base in bases[:-1]
+        )
+    )
+
+
+def _field_supported(field):
+    return not field.is_relation or type(field) in (
+        models.ForeignKey,
+        models.OneToOneField,
+        models.ManyToManyField,
+    )
+
+
+def _extension_supported(op):
+    # Don't import a PostgreSQL driver or pgvector on a SQLite-only install.
+    cls = type(op)
+    if cls.__module__ == "django.contrib.postgres.operations":
+        from django.contrib.postgres.operations import CreateExtension, TrigramExtension
+
+        known = (CreateExtension, TrigramExtension)
+    elif cls.__module__ == "pgvector.django.extensions":
+        from django.contrib.postgres.operations import CreateExtension
+        from pgvector.django import VectorExtension
+
+        known = (VectorExtension,)
+    else:
+        return False
+    # Only the database methods do work. Django still runs those itself.
+    return cls in known and cls.state_forwards is CreateExtension.state_forwards
+
+
 def _supported(operations):
     for op in operations:
-        if type(op) not in _ALLOWED:
+        if type(op) not in _ALLOWED and not _extension_supported(op):
             return False
         if isinstance(op, migrations.CreateModel):
-            if op.bases != (models.Model,) or op.options.get("proxy"):
+            if not _model_supported(op.bases, op.options):
                 return False
             fields = (field for _, field in op.fields)
         elif isinstance(op, (migrations.AddField, migrations.AlterField)):
             fields = (op.field,)
         else:
             fields = ()
-        for field in fields:
-            if field.is_relation and type(field) not in (
-                models.ForeignKey,
-                models.OneToOneField,
-                models.ManyToManyField,
-            ):
-                return False
+        if not all(map(_field_supported, fields)):
+            return False
         if not _supported(getattr(op, "state_operations", ())):
             return False
     return True
+
+
+def _preparation_supported(executor, plan, full_plan, advance):
+    """Mirror the rendered portion of Django 5.2's backwards preparation pass."""
+    pending = {m for m, _ in plan}
+    applied = executor.loader.applied_migrations
+    started = False
+    for migration, _ in full_plan:
+        if migration in pending:
+            started = True
+            pending.remove(migration)
+        elif not started or (migration.app_label, migration.name) not in applied:
+            continue
+        if type(migration).mutate_state is not advance or not _supported(migration.operations):
+            return False
+        if not pending:
+            return True
+    return False
 
 
 class _Plan:
@@ -81,6 +140,20 @@ class _Plan:
         self.current = None
 
     def advance(self, original, migration, state, preserve):
+        if self.graph is None:
+            # Django built the unrendered prefix. Check its surviving models
+            # before touching the registry, even if their operations were skipped.
+            if not all(
+                _model_supported(model.bases, model.options)
+                and all(map(_field_supported, model.fields.values()))
+                for model in state.models.values()
+            ):
+                self.stats.fallbacks += 1
+                self.targets.clear()
+                return original(migration, state, preserve=preserve)
+            planner = _planner(self.stats.backend)
+            self.graph = planner([(k, edges(m)) for k, m in state.models.items()])
+            self.stats.plans += 1
         if preserve:
             target = state.clone()
             # Only the transient planning registry is reused. Hand Django an
@@ -92,9 +165,6 @@ class _Plan:
             self.targets.remove(migration)
         else:
             target = state
-        if self.graph is None:
-            planner = _planner(self.stats.backend)
-            self.graph = planner([(k, edges(m)) for k, m in target.models.items()])
         scratch = ScratchState(target, self.graph, self.stats)
         original(migration, scratch, preserve=False)
         scratch.transfer(target)
@@ -136,14 +206,10 @@ def _patch():
                 or type(self) is not MigrationExecutor
                 or not isinstance(full_plan, (list, tuple))
                 or not isinstance(plan, (list, tuple))
-                or any(
-                    type(m).mutate_state is not advance or not _supported(m.operations)
-                    for m, _ in full_plan
-                )
+                or not _preparation_supported(self, plan, full_plan, advance)
             ):
                 stats.fallbacks += 1
             else:
-                stats.plans += 1
                 session = _Plan(stats, {m for m, _ in plan})
         token = _plan.set(session)
         try:
