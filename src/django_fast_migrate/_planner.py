@@ -25,14 +25,19 @@ class PythonPlanner:
         self.targets[key] = current
         return previous ^ current
 
-    def update(self, key, edges):
-        pending = [key, *self._replace(key, edges)]
+    def update(self, key, edges, delay=False):
+        changed = self._replace(key, edges)
+        local = delay and not changed
+        pending = [key, *changed]
+        if local:
+            pending.extend(self.incoming.get(key, ()))
         seen = set()
         while pending:
             model = pending.pop()
             if model not in seen and model in self.targets:
                 seen.add(model)
-                pending.extend(self.incoming.get(model, ()))
+                if not local:
+                    pending.extend(self.incoming.get(model, ()))
         return sorted(seen)
 
     def remove(self, key):
@@ -40,17 +45,33 @@ class PythonPlanner:
             self._replace(key, [])
             del self.targets[key]
 
+    def dependencies(self, roots):
+        pending = list(roots)
+        seen = set()
+        while pending:
+            key = pending.pop()
+            if key not in self.targets:
+                return None
+            if key not in seen:
+                seen.add(key)
+                pending.extend(self.targets[key])
+        return sorted(seen)
+
 
 def edges(model):
     """Foreign keys, one-to-ones and both ends of explicit through models."""
+    return field_edges(model.app_label, model.name_lower, model.fields.values())
+
+
+def field_edges(app_label, model_name, fields):
     result = []
-    for field in model.fields.values():
+    for field in fields:
         relation = field.remote_field
         if not field.is_relation or relation is None:
             continue
         for target in (relation.model, getattr(relation, "through", None)):
             if target is not None:
-                result.append(resolve_relation(target, model.app_label, model.name_lower))
+                result.append(resolve_relation(target, app_label, model_name))
     return result
 
 
@@ -69,7 +90,7 @@ class ScratchState(ProjectState):
         if delay:
             self.is_delayed = True
         key = app_label, model_name
-        affected = set(self.graph.update(key, edges(self.models[key])))
+        affected = set(self.graph.update(key, edges(self.models[key]), delay=delay))
         self.stats.reloads += 1
         self.stats.models_selected += len(affected)
         # Automatic through models are not ModelStates. Remove their old

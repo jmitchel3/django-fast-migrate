@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "django-fast-migrate"
-version = "0.0.1"
+version = "0.0.2"
 description = "A Rust dependency planner for faster Django migration tests"
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -28,8 +28,8 @@ python-source = "src"
 module-name = "django_fast_migrate._native"
 features = ["pyo3/extension-module"]
 include = [
-  {path = "tests/**/*", format = "sdist"},
-  {path = "benchmarks/**/*", format = "sdist"},
+  {path = "tests/**/*.py", format = "sdist"},
+  {path = "benchmarks/**/*.py", format = "sdist"},
   {path = "SCOPE.md", format = "sdist"},
 ]
 

@@ -1,7 +1,8 @@
 """Measure graph planning and the complete Django reverse separately.
 
 Run from a source checkout with the built wheel installed. Uses synthetic data
-and isolated in-memory SQLite databases. No project database is used.
+and isolated in-memory SQLite databases. With --postgres each trial creates
+and drops a new PostgreSQL database using the configured PG* environment.
 """
 
 import argparse
@@ -11,6 +12,7 @@ import sys
 from contextlib import nullcontext
 from pathlib import Path
 from time import perf_counter
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from test_migrations import Planner, PythonPlanner, add, f, fast, m, move, pk, shape, trial  # noqa: E402
@@ -51,6 +53,67 @@ def rollback(backend, count):
         return shape(ex), elapsed
 
 
+def postgres(backend, count):
+    from django.db.migrations.state import ModelState
+    from test_compatibility import database_shape, postgres_trial
+
+    with postgres_trial() as ex:
+        base = [m.CreateModel("Author", [pk()]), m.CreateModel("Note", [pk()])]
+        base.extend(
+            m.CreateModel(f"Reader{i}", [pk(), ("author", f.ForeignKey("notes.Author", f.CASCADE))])
+            for i in range(count)
+        )
+        add(ex, "notes", "base", base)
+        add(
+            ex,
+            "notes",
+            "fields",
+            [
+                m.AddField("note", "owner", f.ForeignKey("notes.Author", f.CASCADE, null=True)),
+                m.AddField("note", "body", f.TextField(null=True)),
+                m.AddIndex("note", f.Index(fields=["body"], name="note_body_idx")),
+            ],
+            ("notes", "base"),
+        )
+        latest = [("notes", "fields")]
+        move(ex, latest)
+        before = database_shape(ex)
+        render = ModelState.render
+        renders = 0
+
+        def count_render(model, apps):
+            nonlocal renders
+            renders += 1
+            return render(model, apps)
+
+        gc.collect()
+        with (
+            patch.object(ModelState, "render", count_render),
+            fast.accelerated(backend=backend) if backend else nullcontext() as stats,
+        ):
+            start = perf_counter()
+            move(ex, [("notes", "base")])
+            reverse = perf_counter() - start
+            middle = database_shape(ex)
+            start = perf_counter()
+            move(ex, latest)
+            forward = perf_counter() - start
+        if before != database_shape(ex):
+            raise RuntimeError("Reapply changed the schema or migration records")
+        if stats and (stats.schema_reversals, stats.schema_restores) != (1, 1):
+            raise RuntimeError("Expected a projected reverse and restore")
+        print(
+            backend or "stock",
+            "renders",
+            renders,
+            "reverse",
+            round(reverse, 5),
+            "restore",
+            round(forward, 5),
+        )
+        return (middle, before), reverse + forward
+
+
 def compare(cases, rounds):
     samples = {key: [] for key in cases}
     reference = None
@@ -76,6 +139,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--models", type=int, default=40)
+    parser.add_argument("--postgres", action="store_true", help="also test PostgreSQL round trips")
     args = parser.parse_args()
     if args.rounds < 1 or args.models < 1:
         parser.error("supply positive values")
@@ -95,6 +159,15 @@ def main():
         },
         args.rounds,
     )
+    if args.postgres:
+        print("PostgreSQL reverse and restore with", args.models, "related models")
+        compare(
+            {
+                (backend or "stock"): lambda backend=backend: postgres(backend, args.models)
+                for backend in (None, "python", "rust")
+            },
+            args.rounds,
+        )
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Accelerate only the preparation pass of Django 5.2's rollback executor."""
+"""Opt-in historical model rendering for Django 5.2 migration round trips."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from django.db.migrations.migration import Migration
 from django.db.migrations.state import ProjectState, StateApps
 
 from ._planner import PythonPlanner, ScratchState, edges
+from ._schema import restore_state, schema_state
 
 
 @dataclass
@@ -26,6 +27,27 @@ class Stats:
     snapshots: int = 0
     reloads: int = 0
     models_selected: int = 0
+    schema_reversals: int = 0
+    schema_restores: int = 0
+
+
+class _Scope:
+    def __init__(self, stats):
+        self.stats = stats
+        self.restores = set()
+
+
+def _restore_key(connection, migration):
+    # Executors reload migration classes, sharing their operation objects.
+    # Scope the match to that exact history and database without keeping
+    # connections, model classes, or migration instances alive.
+    return (
+        id(connection.settings_dict),
+        connection.settings_dict["NAME"],
+        migration.app_label,
+        migration.name,
+        tuple(map(id, migration.operations)),
+    )
 
 
 _ALLOWED = frozenset(
@@ -133,9 +155,11 @@ def _preparation_supported(executor, plan, full_plan, advance):
 
 
 class _Plan:
-    def __init__(self, stats, targets):
-        self.stats = stats
+    def __init__(self, scope, targets):
+        self.scope = scope
+        self.stats = scope.stats
         self.targets = targets
+        self.saved = {}
         self.graph = None
         self.current = None
 
@@ -163,6 +187,7 @@ class _Plan:
             self.stats.snapshots += 1
             self.current = target
             self.targets.remove(migration)
+            self.saved[id(state)] = migration
         else:
             target = state
         scratch = ScratchState(target, self.graph, self.stats)
@@ -194,12 +219,14 @@ def _patch():
         return
     backwards = MigrationExecutor._migrate_all_backwards
     mutate = Migration.mutate_state
+    unapply = MigrationExecutor.unapply_migration
+    apply = Migration.apply
 
     @wraps(backwards)
     def prepare(self, plan, full_plan, fake):
-        stats = _active.get() or _global
+        scope = _active.get() or _global
         session = None
-        if stats is not None:
+        if scope is not None:
             if (
                 fake
                 or self.connection.vendor not in ("sqlite", "postgresql")
@@ -208,9 +235,9 @@ def _patch():
                 or not isinstance(plan, (list, tuple))
                 or not _preparation_supported(self, plan, full_plan, advance)
             ):
-                stats.fallbacks += 1
+                scope.stats.fallbacks += 1
             else:
-                session = _Plan(stats, {m for m, _ in plan})
+                session = _Plan(scope, {m for m, _ in plan})
         token = _plan.set(session)
         try:
             return backwards(self, plan, full_plan, fake)
@@ -233,6 +260,51 @@ def _patch():
             return session.advance(mutate, self, project_state, preserve)
         return mutate(self, project_state, preserve=preserve)
 
+    @wraps(unapply)
+    def reverse(self, state, migration, fake=False):
+        session = _plan.get()
+        if (
+            session is None
+            or fake
+            or session.saved.pop(id(state), None) is not migration
+            or type(migration).unapply is not Migration.unapply
+            or type(migration).apply is not restore
+            or "apply" in vars(migration)
+            or "unapply" in vars(migration)
+        ):
+            return unapply(self, state, migration, fake=fake)
+        part = schema_state(self.connection, migration, state, _planner(session.stats.backend))
+        if part is None:
+            return unapply(self, state, migration, fake=fake)
+        local, _ = part
+        unapply(self, local, migration, fake=fake)
+        session.stats.schema_reversals += 1
+        # For a single operation a full registry render at the end of a
+        # restore would cost at least as much as the stock reload.
+        if len(migration.operations) > 1:
+            session.scope.restores.add(_restore_key(self.connection, migration))
+        return state
+
+    @wraps(apply)
+    def restore(self, project_state, schema_editor, collect_sql=False):
+        scope = _active.get() or _global
+        if scope is not None and scope.restores and not collect_sql:
+            key = _restore_key(schema_editor.connection, self)
+            if key in scope.restores:
+                scope.restores.remove(key)
+                part = schema_state(
+                    schema_editor.connection, self, project_state, _planner(scope.stats.backend)
+                )
+                if part is not None:
+                    local, tables = part
+                    apply(self, local, schema_editor, collect_sql=False)
+                    restore_state(project_state, local, tables)
+                    scope.stats.schema_restores += 1
+                    return project_state
+        return apply(self, project_state, schema_editor, collect_sql=collect_sql)
+
+    _originals[MigrationExecutor, "unapply_migration"] = unapply, reverse
+    _originals[Migration, "apply"] = apply, restore
     _originals[MigrationExecutor, "_migrate_all_backwards"] = backwards, prepare
     _originals[Migration, "mutate_state"] = mutate, advance
     for (owner, name), (_, replacement) in _originals.items():
@@ -252,7 +324,7 @@ def _new_stats(backend):
     if os.getenv("DJANGO_FAST_MIGRATE_DISABLE") == "1":
         return Stats("disabled")
     if django.VERSION[:2] != (5, 2):
-        raise RuntimeError("django-fast-migrate 0.0.1 supports Django 5.2 only")
+        raise RuntimeError("django-fast-migrate 0.0.2 supports Django 5.2 only")
     _planner(backend)
     return Stats(backend)
 
@@ -267,13 +339,13 @@ def install(*, backend="rust"):
     global _global
     with _lock:
         if _global is not None:
-            if _global.backend != backend:
+            if _global.stats.backend != backend:
                 raise RuntimeError("Uninstall the current backend before switching")
-            return _global
+            return _global.stats
         stats = _new_stats(backend)
         if stats.backend != "disabled":
             _patch()
-            _global = stats
+            _global = _Scope(stats)
         return stats
 
 
@@ -296,7 +368,7 @@ def accelerated(*, backend="rust"):
     with _lock:
         _patch()
         _scopes += 1
-    token = _active.set(stats)
+    token = _active.set(_Scope(stats))
     try:
         yield stats
     finally:
