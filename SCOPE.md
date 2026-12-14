@@ -1,5 +1,12 @@
 # Django Fast Migrate
 
+## 0.0.2
+
+- Check the steps Django replays between the first and last saved rollback states. Validate the models inherited from earlier migrations before using the planner.
+- Handle field and model renames, manager changes, ordinary Python mixins and database-only vector and trigram extensions.
+- Follow outgoing dependencies to isolate table-local PostgreSQL operations during reversals and corresponding restores. Preserve full registries for data callbacks and unrelated forward migrations.
+- Check schema, records, callback order, relation targets, rollback errors and transaction behavior against Django on disposable databases. Measure complete round trips separately from dependency traversal.
+
 ## 0.0.1
 
 - Use a Rust extension to index model dependencies and calculate affected models while Django prepares rollback tests.

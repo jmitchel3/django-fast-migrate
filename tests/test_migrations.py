@@ -156,7 +156,9 @@ class PlannerTests(unittest.TestCase):
                 rust.remove(key)
             else:
                 refs = rng.choices(keys, k=index % 5)
-                self.assertEqual(rust.update(key, refs), python.update(key, refs))
+                delay = index % 3 == 0
+                self.assertEqual(rust.update(key, refs, delay), python.update(key, refs, delay))
+            self.assertEqual(rust.dependencies([key]), python.dependencies([key]))
 
 
 class MigrationTests(unittest.TestCase):
