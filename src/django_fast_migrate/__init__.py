@@ -2,5 +2,5 @@
 
 from ._engine import Stats, accelerated, install, installed, uninstall
 
-__version__ = "0.0.2"
+__version__ = "0.0.3"
 __all__ = ["Stats", "accelerated", "install", "installed", "uninstall"]

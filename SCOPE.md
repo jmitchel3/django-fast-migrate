@@ -1,5 +1,12 @@
 # Django Fast Migrate
 
+## 0.0.3
+
+- Prepare PostgreSQL rollback snapshots for nullable scalar column additions with only the affected models and outgoing dependencies. Validate intermediate states before issuing SQL.
+- Rebuild the full registry once per eligible sequence of previously reversed PostgreSQL migrations. Preserve Django's per-migration transactions, progress callbacks, error handling and migration records.
+- Render independent SQLite child tables without repeatedly reconstructing their siblings. Keep full registries for callbacks and callers.
+- Compare complete round trips with Django, including retained branches, database isolation, fake migrations, observer visibility and failed writes. Delegate disconnected scalar histories to Django.
+
 ## 0.0.2
 
 - Check the steps Django replays between the first and last saved rollback states. Validate the models inherited from earlier migrations before using the planner.
