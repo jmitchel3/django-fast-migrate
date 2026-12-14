@@ -1,5 +1,6 @@
 """Isolated Django states for operations with a known set of dependencies."""
 
+from django.apps import apps
 from django.conf import settings
 from django.db import migrations, models
 from django.db.migrations.state import ProjectState, StateApps
@@ -54,6 +55,22 @@ def plain_model(model):
     )
 
 
+def _has_unmigrated_models(state):
+    # The loader includes apps without models in real_apps. Only model classes
+    # contributed by those apps would be absent from our dependency graph.
+    if "apps" in vars(state):
+        return bool(state.apps.real_models)
+    # Match StateApps without forcing a full render between batch steps.
+    for label in state.real_apps:
+        try:
+            config = apps.get_app_config(label)
+        except LookupError:
+            return True  # Let Django handle an unknown app at its normal render.
+        if next(iter(config.get_models()), None) is not None:
+            return True
+    return False
+
+
 def private_registry_allowed(connection, state):
     if connection.vendor == "postgresql":
         from django.db.backends.postgresql.schema import DatabaseSchemaEditor
@@ -66,7 +83,7 @@ def private_registry_allowed(connection, state):
         and not settings.DATABASE_ROUTERS
         and not class_prepared.has_listeners()
         and type(state) is ProjectState
-        and not state.real_apps
+        and not _has_unmigrated_models(state)
         and ("apps" not in vars(state) or not state.apps._pending_operations)
     )
 
@@ -96,7 +113,9 @@ def scalar_tables(migration):
 
 def projection(state, selected):
     """Force a fresh render so Django validates later changes as they happen."""
-    local = ProjectState(models={k: state.models[k].clone() for k in selected})
+    local = ProjectState(
+        models={k: state.models[k].clone() for k in selected}, real_apps=state.real_apps
+    )
     local.apps = StateApps(local.real_apps, local.models)
     local.is_delayed = state.is_delayed
     return local

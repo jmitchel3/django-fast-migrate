@@ -1,6 +1,6 @@
 [package]
 name = "django-fast-migrate"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 description = "A Rust dependency planner for faster Django migration tests"
 readme = "README.md"

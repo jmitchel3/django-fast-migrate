@@ -82,7 +82,9 @@ class LeafState(ProjectState):
 
     def __init__(self, state, parent, *, complete=False):
         keys = state.models if complete else (parent,)
-        super().__init__(models={key: state.models[key].clone() for key in keys})
+        super().__init__(
+            models={key: state.models[key].clone() for key in keys}, real_apps=state.real_apps
+        )
         self.parent = parent
         self.is_delayed = state.is_delayed
 
