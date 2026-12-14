@@ -1,4 +1,4 @@
-"""Measure graph planning and the complete Django reverse separately.
+"""Measure graph planning and complete Django round trips separately.
 
 Run from a source checkout with the built wheel installed. Uses synthetic data
 and isolated in-memory SQLite databases. With --postgres each trial creates
@@ -43,39 +43,77 @@ def rollback(backend, count):
             )
         add(ex, "catalog", "titles", operations, ("catalog", "base"))
         move(ex, [("catalog", "titles")])
+        before = shape(ex)
         gc.collect()
         with fast.accelerated(backend=backend) if backend else nullcontext() as stats:
             start = perf_counter()
             move(ex, [("catalog", "base")])
-            elapsed = perf_counter() - start
+            reverse = perf_counter() - start
+            middle = shape(ex)
+            start = perf_counter()
+            restored = move(ex, [("catalog", "titles")])
+            forward = perf_counter() - start
+        if shape(ex) != before or len(list(restored.apps.get_models())) != count + 1:
+            raise RuntimeError("Reapply changed the schema, registry or migration records")
         if stats and not stats.reloads:
             raise RuntimeError("Expected the accelerated path")
-        return shape(ex), elapsed
+        print(backend or "stock", "reverse", round(reverse, 5), "restore", round(forward, 5))
+        return (middle, before), reverse + forward
 
 
-def postgres(backend, count):
+def scalar_history(ex, count, steps, fields):
+    base = [m.CreateModel("Author", [pk()])]
+    for i in range(1, count):
+        base.append(
+            m.CreateModel(
+                f"Reader{i}",
+                [
+                    pk(),
+                    ("label", f.TextField(null=True)),
+                    ("author", f.ForeignKey("notes.Author", f.CASCADE)),
+                ],
+            )
+        )
+    add(ex, "notes", "base", base)
+    parent = ("notes", "base")
+    for i in range(steps):
+        ops = [
+            m.AddField("author", f"extra_{i}_{j}", f.IntegerField(null=True)) for j in range(fields)
+        ]
+        name = f"step_{i:04}"
+        add(ex, "notes", name, ops, parent)
+        parent = ("notes", name)
+    return [parent]
+
+
+def postgres(backend, count, steps, fields):
     from django.db.migrations.state import ModelState
     from test_compatibility import database_shape, postgres_trial
 
     with postgres_trial() as ex:
-        base = [m.CreateModel("Author", [pk()]), m.CreateModel("Note", [pk()])]
-        base.extend(
-            m.CreateModel(f"Reader{i}", [pk(), ("author", f.ForeignKey("notes.Author", f.CASCADE))])
-            for i in range(count)
-        )
-        add(ex, "notes", "base", base)
-        add(
-            ex,
-            "notes",
-            "fields",
-            [
-                m.AddField("note", "owner", f.ForeignKey("notes.Author", f.CASCADE, null=True)),
-                m.AddField("note", "body", f.TextField(null=True)),
-                m.AddIndex("note", f.Index(fields=["body"], name="note_body_idx")),
-            ],
-            ("notes", "base"),
-        )
-        latest = [("notes", "fields")]
+        if steps:
+            latest = scalar_history(ex, count, steps, fields)
+        else:
+            base = [m.CreateModel("Author", [pk()]), m.CreateModel("Note", [pk()])]
+            base.extend(
+                m.CreateModel(
+                    f"Reader{i}", [pk(), ("author", f.ForeignKey("notes.Author", f.CASCADE))]
+                )
+                for i in range(count)
+            )
+            add(ex, "notes", "base", base)
+            add(
+                ex,
+                "notes",
+                "fields",
+                [
+                    m.AddField("note", "owner", f.ForeignKey("notes.Author", f.CASCADE, null=True)),
+                    m.AddField("note", "body", f.TextField(null=True)),
+                    m.AddIndex("note", f.Index(fields=["body"], name="note_body_idx")),
+                ],
+                ("notes", "base"),
+            )
+            latest = [("notes", "fields")]
         move(ex, latest)
         before = database_shape(ex)
         render = ModelState.render
@@ -100,8 +138,10 @@ def postgres(backend, count):
             forward = perf_counter() - start
         if before != database_shape(ex):
             raise RuntimeError("Reapply changed the schema or migration records")
-        if stats and (stats.schema_reversals, stats.schema_restores) != (1, 1):
+        if stats and not steps and (stats.schema_reversals, stats.schema_restores) != (1, 1):
             raise RuntimeError("Expected a projected reverse and restore")
+        if stats and steps > 1 and getattr(stats, "restore_batches", 1) != 1:
+            raise RuntimeError("Expected one batch of restored scalar additions")
         print(
             backend or "stock",
             "renders",
@@ -140,9 +180,14 @@ def main():
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--models", type=int, default=40)
     parser.add_argument("--postgres", action="store_true", help="also test PostgreSQL round trips")
+    parser.add_argument("--steps", type=int, default=0, help="PostgreSQL scalar migrations")
+    parser.add_argument("--fields", type=int, default=1, help="nullable fields per scalar step")
     args = parser.parse_args()
-    if args.rounds < 1 or args.models < 1:
-        parser.error("supply positive values")
+    if args.rounds < 1 or args.models < 1 or args.steps < 0 or args.fields < 1:
+        parser.error("supply positive counts or leave --steps at zero")
+    if args.steps and (not args.postgres or args.models < 2):
+        parser.error("--steps needs --postgres and at least two models")
+    print("django-fast-migrate", fast.__version__)
     print("Dependency chain of 400 models, 2,000 updates")
     compare(
         {
@@ -151,7 +196,7 @@ def main():
         },
         args.rounds,
     )
-    print("SQLite reverse with", args.models, "models")
+    print("SQLite reverse and restore with", args.models, "child models")
     compare(
         {
             (backend or "stock"): lambda backend=backend: rollback(backend, args.models)
@@ -160,10 +205,23 @@ def main():
         args.rounds,
     )
     if args.postgres:
-        print("PostgreSQL reverse and restore with", args.models, "related models")
+        if args.steps:
+            print(
+                "PostgreSQL",
+                args.models,
+                "models,",
+                args.steps,
+                "steps,",
+                args.fields,
+                "fields per step",
+            )
+        else:
+            print("PostgreSQL reverse and restore with", args.models, "related models")
         compare(
             {
-                (backend or "stock"): lambda backend=backend: postgres(backend, args.models)
+                (backend or "stock"): lambda backend=backend: postgres(
+                    backend, args.models, args.steps, args.fields
+                )
                 for backend in (None, "python", "rust")
             },
             args.rounds,

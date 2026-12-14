@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "django-fast-migrate"
-version = "0.0.2"
+version = "0.0.3"
 description = "A Rust dependency planner for faster Django migration tests"
 readme = "README.md"
 license = "BSD-3-Clause"
