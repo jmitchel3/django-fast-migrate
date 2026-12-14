@@ -195,7 +195,7 @@ class _Plan:
                 return None
             local = LeafState(state, parent)
             original(migration, local, preserve=False)
-            target = ProjectState(models=local.models)
+            target = ProjectState(models=local.models, real_apps=local.real_apps)
             target.apps = local.apps
             target.is_delayed = local.is_delayed
             for key in local.models:
@@ -443,7 +443,7 @@ def _new_stats(backend):
     if os.getenv("DJANGO_FAST_MIGRATE_DISABLE") == "1":
         return Stats("disabled")
     if django.VERSION[:2] != (5, 2):
-        raise RuntimeError("django-fast-migrate 0.0.3 supports Django 5.2 only")
+        raise RuntimeError("django-fast-migrate supports Django 5.2 only")
     _planner(backend)
     return Stats(backend)
 

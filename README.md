@@ -41,7 +41,7 @@ of validation, database operations and migration order.
 
 ## Limits
 
-Version 0.0.3 uses private Django APIs. Use it only in test processes with disposable
+Version 0.0.4 uses private Django APIs. Use it only in test processes with disposable
 databases. Compare results with stock Django on your own migration history before
 enabling it in CI. A forward-only migration run gets no acceleration.
 The planner supports SQLite and PostgreSQL. It checks the applied steps from
@@ -56,6 +56,11 @@ are optional. Django handles fake rollbacks, unknown operations in the
 rendered interval, proxy models and multi-table inheritance.
 The hooks are process-wide while installed, so keep
 other migration runners out of that process.
+
+Apps without migrations can still contribute models to Django's historical
+registry. When they do, the planner keeps the full registry for schema operations.
+Apps that supply no models, such as `django.contrib.staticfiles`, keep their
+app labels and allow the smaller registries described below.
 
 ## PostgreSQL schema operations
 
@@ -126,7 +131,7 @@ trips against your own history before drawing conclusions about suite time.
 
 ## Releases
 
-A version tag such as `v0.0.3` runs tests and creates a GitHub release containing
+A version tag such as `v0.0.4` runs tests and creates a GitHub release containing
 five native wheels, a source archive and SHA-256 checksums.
 The PyPI Trusted Publisher uses `jmitchel3/django-fast-migrate`, workflow
 `workflow.yaml` and environment `pypi`. To publish an existing release, dispatch

@@ -1,5 +1,13 @@
 # Django Fast Migrate
 
+Use synthetic fixtures for public examples, benchmarks and bug reports.
+Keep private application names, migration histories and traces out of the repository and release files.
+
+## 0.0.4
+
+- Keep PostgreSQL and SQLite rendering optimizations available when installed apps without migrations supply no models. Preserve their app labels in historical states.
+- Keep a full registry for unmigrated models. Check both rendered and lazy states without forcing an extra render between restore steps.
+
 ## 0.0.3
 
 - Prepare PostgreSQL rollback snapshots for nullable scalar column additions with only the affected models and outgoing dependencies. Validate intermediate states before issuing SQL.
