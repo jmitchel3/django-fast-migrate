@@ -20,6 +20,16 @@ jobs:
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+        env:
+          POSTGRES_PASSWORD: test-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s --health-timeout 3s --health-retries 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,8 +52,14 @@ jobs:
       - run: cargo test --locked
       - run: maturin sdist --out dist && python -m twine check --strict dist/*
       - name: Install and test the source distribution
+        env:
+          DFM_TEST_POSTGRES: '1'
+          PGHOST: 127.0.0.1
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
+          PGUSER: postgres
+          PGPASSWORD: test-only
         run: |
-          python -m pip install dist/*.tar.gz
+          python -m pip install dist/*.tar.gz 'psycopg[binary]' pgvector
           python -m unittest discover -s tests -v
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

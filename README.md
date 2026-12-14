@@ -39,9 +39,17 @@ of validation, database operations and migration order.
 Version 0.0.1 uses private Django APIs. Use it only in test processes with disposable
 databases. Compare results with stock Django on your own migration history before
 enabling it in CI. A forward-only migration run gets no acceleration.
-The planner supports SQLite and PostgreSQL. Fake rollbacks, custom operations
-and unsupported histories (including proxy models and multi-table inheritance)
-use Django's original path. The hooks are process-wide while installed, so keep
+The planner supports SQLite and PostgreSQL. It checks the applied steps from
+the first through the last rollback snapshot, including any retained steps in
+between. Django builds the earlier state. The planner checks its models before
+reusing that state and ignores future, unapplied operations.
+
+The development version supports field and model renames, manager changes,
+plain Python mixins before `models.Model` and the database-only
+`TrigramExtension` and `VectorExtension` operations. The extension packages
+are optional. Django handles fake rollbacks, unknown operations in the
+rendered interval, proxy models and multi-table inheritance.
+The hooks are process-wide while installed, so keep
 other migration runners out of that process.
 
 ## Verify and benchmark
@@ -57,6 +65,13 @@ python benchmarks/compare.py --rounds 4 --models 40
 The benchmark reports graph updates and a complete SQLite rollback separately.
 It checks results before comparing elapsed times. Graph speed alone does not
 predict total test time.
+
+The Linux source-distribution job also runs PostgreSQL parity and failure tests.
+For a local run, install `psycopg[binary]` and `pgvector` and set
+`DFM_TEST_POSTGRES=1`, `PGHOST`, `PGPORT`, `PGUSER` and, if needed,
+`PGPASSWORD` in a disposable PostgreSQL environment. The test role must be
+able to create databases and install the vector and pg_trgm extensions.
+Each trial creates and drops its own randomly named database.
 
 ## Releases
 
